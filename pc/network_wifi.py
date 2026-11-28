@@ -1,7 +1,7 @@
+# tcp-клиент пк для связи с raspberry pi и udp-поиска ее ip в локальной сети
 import socket
 import threading
 import json
-import time
 import config
 from wifi_manager import WiFiSystemManager
 
@@ -33,17 +33,19 @@ class WiFiClient:
         if self.on_status_change:
             self.on_status_change(new_state, self.target_ip, reason)
 
+    # обновляет целевой ip и при необходимости выполняет разовое подключение
     def set_target_ip(self, new_ip: str, reconnect: bool = True):
         new_ip = new_ip.strip()
         if not new_ip:
             return
         self.target_ip = new_ip
         config.ROVER_IP = new_ip
-        self.on_log(f"[TCP] Целевой IP изменен на {self.target_ip}")
+        self.on_log(f"[tcp] целевой ip: {self.target_ip}")
         if reconnect:
             self.disconnect()
             self.connect_once()
 
+    # закрывает текущее tcp-соединение
     def disconnect(self):
         if self.sock:
             try:
@@ -51,10 +53,10 @@ class WiFiClient:
             except Exception:
                 pass
         self.sock = None
-        self._set_state(False, "Отключено вручную")
+        self._set_state(False, "отключено вручную")
 
+    # выполняет одну попытку tcp-подключения без автоматических переподключений
     def connect_once(self):
-        # Строго одна попытка подключения без бесконечного цикла переподключений!
         def _attempt():
             with self._connect_lock:
                 if self.is_connected:
@@ -66,11 +68,11 @@ class WiFiClient:
                     s.connect((self.target_ip, self.port))
                     s.settimeout(None)
                     self.sock = s
-                    self._set_state(True, "TCP Онлайн")
+                    self._set_state(True, "онлайн")
                     self._rx_loop(s)
                 except Exception as e:
                     self.sock = None
-                    self._set_state(False, f"Недоступен ({e})")
+                    self._set_state(False, f"недоступен ({e})")
 
         threading.Thread(target=_attempt, daemon=True).start()
 
@@ -87,8 +89,9 @@ class WiFiClient:
             pass
         finally:
             self.sock = None
-            self._set_state(False, "Соединение разорвано")
+            self._set_state(False, "связь разорвана")
 
+    # отправляет json-строку в активный tcp-сокет
     def send_json(self, data: dict) -> bool:
         if not self.is_connected or not self.sock:
             return False
@@ -98,22 +101,24 @@ class WiFiClient:
             return True
         except Exception:
             self.sock = None
-            self._set_state(False, "Обрыв при отправке")
+            self._set_state(False, "ошибка отправки")
             return False
 
+    # отправляет широковещательный udp-запрос для поиска ip машинки
     def discover_rover_ip(self):
         def _scan():
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
                     s.settimeout(1.5)
-                    probe = json.dumps({" magic": "ROVER_DISCOVER", "pc_ip": WiFiSystemManager.get_local_ip()}).encode("utf-8")
+                    probe = json.dumps({"magic": "ROVER_DISCOVER", "pc_ip": WiFiSystemManager.get_local_ip()}).encode("utf-8")
                     s.sendto(probe, ("255.255.255.255", self.disc_port))
             except Exception as e:
-                self.on_log(f"[UDP Поиск] Ошибка отправки маяка: {e}")
+                self.on_log(f"[udp поиск] ошибка: {e}")
 
         threading.Thread(target=_scan, daemon=True).start()
 
+    # принимает широковещательный маяк от raspberry pi и обновляет ее ip
     def _udp_discovery_listener(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -131,7 +136,7 @@ class WiFiClient:
                     if found_ip and found_ip != self.target_ip:
                         self.target_ip = found_ip
                         config.ROVER_IP = found_ip
-                        self.on_log(f"[UDP Автопоиск] Найден Ровер в сети: {found_ip}")
+                        self.on_log(f"[udp автопоиск] найдена машинка: {found_ip}")
                         if self.on_ip_discovered:
                             self.on_ip_discovered(found_ip)
             except Exception:

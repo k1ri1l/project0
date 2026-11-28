@@ -1,3 +1,4 @@
+# удаленный перезапуск серверного скрипта на raspberry pi по ssh
 import threading
 import time
 import config
@@ -9,15 +10,16 @@ except ImportError:
 
 
 class SSHManager:
+    # завершает старый процесс main.py на raspberry pi и запускает новый в виртуальном окружении
     @staticmethod
     def start_rover_service(on_status, on_done=None):
         if not paramiko:
-            on_status("Ошибка: не установлен paramiko (pip install paramiko)")
+            on_status("ошибка: не установлен paramiko")
             return
 
         def _worker():
             ip = getattr(config, "ROVER_IP", "192.168.1.100")
-            on_status(f"SSH подключение к {ip}...")
+            on_status(f"ssh подключение к {ip}...")
             try:
                 cli = paramiko.SSHClient()
                 cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -38,10 +40,10 @@ class SSHManager:
                 cli.exec_command(cmd)
                 time.sleep(1.5)
                 cli.close()
-                on_status("Ядро на RPi перезапущено!")
+                on_status("сервер на raspberry pi перезапущен")
                 if on_done:
                     on_done()
             except Exception as e:
-                on_status(f"Ошибка SSH: {e}")
+                on_status(f"ошибка ssh: {e}")
 
         threading.Thread(target=_worker, daemon=True).start()

@@ -1,5 +1,5 @@
-import sys
-import time
+# консольный интерфейс (cli) для управления машинкой из терминала
+import os
 import json
 import config
 from network_wifi import WiFiClient
@@ -21,7 +21,7 @@ class RoverControlCLI:
         )
 
     def start(self):
-        print("=== КОНСОЛЬНЫЙ ЦЕНТР УПРАВЛЕНИЯ МАШИНКОЙ v4.0 ===")
+        print("консольный пульт машинки запущен")
         self.lora.scan_ports()
         self.lora.start_auto_rescan()
         self.wifi.discover_rover_ip()
@@ -32,21 +32,23 @@ class RoverControlCLI:
 
     @staticmethod
     def print_help():
-        print("\nДоступные команды:")
-        print("  w / s / a / d / стоп          — Движение вперед, назад, влево, вправо, стоп")
-        print("  /goto <X> <Y>                 — Задать точку направления движения (в мм)")
-        print("  /sensor <all|imu|us|ir|drv>   — Запросить данные датчиков/драйверов из JSON-кэша RPi")
-        print("  /test_drv                     — Физический самотест 4 моторов через MPU-6050")
-        print("  /msg <текст>                  — Отправить сообщение чанками")
-        print("  /file <путь>                  — Отправить файл чанками")
-        print("  /mode <auto|wifi|lora>        — Вручную переключить канал связи")
-        print("  /ip <IP_адрес>                — Задать IP Raspberry Pi/ПК и подключиться (1 попытка)")
-        print("  /find_ip                      — Автопоиск IP машинки в локальной сети (UDP)")
-        print("  /wifi <SSID> [пароль]         — Сменить Wi-Fi сеть на этом устройстве")
-        print("  /rpi_wifi <SSID> [пароль]     — Сменить Wi-Fi сеть на Raspberry Pi")
-        print("  /nodes                        — Список найденных радио-портов и нод-получателей")
-        print("  /ssh_start                    — Запустить/перезапустить сервер на RPi по SSH")
-        print("  /exit                         — Выход\n")
+        print("\nкоманды:")
+        print("  w / s / a / d / стоп          - движение вперед, назад, влево, вправо, стоп")
+        print("  /goto <x> <y>                 - задать координаты поездки (мм)")
+        print("  /sensor <all|imu|us|ir|drv>   - запросить данные датчиков из json-кэша")
+        print("  /test_drv                     - физический тест 4 моторов через гироскоп")
+        print("  /cam                          - глубина со стереокамеры")
+        print("  /calib <cap|calc|reset>       - калибровка стереопары по шахматной доске")
+        print("  /msg <текст>                  - отправить сообщение чанками")
+        print("  /file <путь>                  - отправить файл чанками")
+        print("  /mode <auto|wifi|lora>        - переключить канал связи")
+        print("  /ip <ip_адрес>                - задать ip малинки и подключиться")
+        print("  /find_ip                      - найти ip машинки в сети")
+        print("  /wifi <ssid> [пароль]         - сменить wi-fi на пк")
+        print("  /rpi_wifi <ssid> [пароль]     - сменить wi-fi на малинке")
+        print("  /nodes                        - список портов и нод-получателей")
+        print("  /ssh_start                    - перезапустить сервер на малинке по ssh")
+        print("  /exit                         - выход\n")
 
     def _use_wifi(self) -> bool:
         if self.mode == "WIFI":
@@ -60,37 +62,36 @@ class RoverControlCLI:
             if self.wifi.send_json(pkt):
                 return
             if self.mode == "WIFI":
-                print("[Ошибка] Нет связи по Wi-Fi (включен режим только Wi-Fi).")
+                print("[ошибка] нет связи по wi-fi")
                 return
-        raw = json.dumps(pkt, ensure_ascii=False, separators=(",", ":"))
-        self.lora.send_raw_text(raw)
+        self.lora.send_raw_text(json.dumps(pkt, ensure_ascii=False, separators=(",", ":")))
 
     def on_wifi_status(self, state: bool, ip: str, reason: str):
-        print(f"\n[Wi-Fi Статус] {ip}: {'ОНЛАЙН' if state else 'ОФЛАЙН'} ({reason})")
+        print(f"\n[wi-fi] {ip}: {'онлайн' if state else 'офлайн'} ({reason})")
 
     def on_ip_found(self, ip: str):
-        print(f"\n[Автопоиск IP] Обнаружена Raspberry Pi: {ip}")
+        print(f"\n[автопоиск ip] найдена малинка: {ip}")
         if self.mode in ("AUTO", "WIFI") and not self.wifi.is_connected:
             self.wifi.connect_once()
 
     def on_wifi_rx(self, pkt: dict):
         t = pkt.get("type")
         if t == "sensor_response":
-            print(f"\n[Датчик {pkt.get('sensor')}]:\n{json.dumps(pkt.get('data'), ensure_ascii=False, indent=2)}")
+            print(f"\n[датчик {pkt.get('sensor')}]:\n{json.dumps(pkt.get('data'), ensure_ascii=False, indent=2)}")
         elif t == "chunk":
             res = self.files.process_chunk(pkt.get("data", ""))
             if res and res["type"] == "msg":
-                print(f"\n[Сообщение Wi-Fi]: {res['text']}")
+                print(f"\n[сообщение wi-fi]: {res['text']}")
         elif t == "fast_state" and pkt.get("auto_stopped"):
-            print(f"\n[ВНИМАНИЕ] Мгновенная остановка STM32! До препятствия {pkt.get('front_mm')} мм (< 50 см)!")
+            print(f"\n[стоп] препятствие на {pkt.get('front_mm')} мм (< 50 см)")
 
     def on_lora_rx(self, text: str, sender: str, snr: float):
         if text.startswith(("CM|", "CD|")):
             res = self.files.process_chunk(text)
             if res and res["type"] == "msg":
-                print(f"\n[LoRa Сообщение от {sender}]: {res['text']}")
+                print(f"\n[lora сообщение от {sender}]: {res['text']}")
             return
-        print(f"\n[LoRa от {sender} (SNR {snr})]: {text}")
+        print(f"\n[lora от {sender} (snr {snr})]: {text}")
 
     def repl(self):
         spd = getattr(config, "DEFAULT_DRIVE_SPEED", 900)
@@ -123,31 +124,24 @@ class RoverControlCLI:
                     m = line.split(maxsplit=1)[1].upper()
                     if m in ("AUTO", "WIFI", "LORA"):
                         self.mode = m
-                        print(f"[Режим] Установлен: {self.mode}")
+                        print(f"[режим] {self.mode.lower()}")
                         if m == "LORA":
                             self.wifi.disconnect()
                         elif not self.wifi.is_connected:
                             self.wifi.connect_once()
                 elif low.startswith("/ip "):
-                    new_ip = line.split(maxsplit=1)[1]
-                    self.wifi.set_target_ip(new_ip, reconnect=True)
+                    self.wifi.set_target_ip(line.split(maxsplit=1)[1], reconnect=True)
                 elif low == "/find_ip":
                     self.wifi.discover_rover_ip()
                 elif low.startswith("/wifi "):
                     parts = line.split()
-                    ssid = parts[1]
-                    pwd = parts[2] if len(parts) > 2 else ""
-                    print(WiFiSystemManager.switch_wifi_network(ssid, pwd))
+                    print(WiFiSystemManager.switch_wifi_network(parts[1], parts[2] if len(parts) > 2 else ""))
                 elif low.startswith("/rpi_wifi "):
                     parts = line.split()
-                    ssid = parts[1]
-                    pwd = parts[2] if len(parts) > 2 else ""
-                    self.send_pkt({"cmd": "SET_WIFI", "ssid": ssid, "password": pwd})
+                    self.send_pkt({"cmd": "SET_WIFI", "ssid": parts[1], "password": parts[2] if len(parts) > 2 else ""})
                 elif low == "/nodes":
-                    ports = self.lora.scan_ports()
-        self.lora.start_auto_rescan()
-                    print(f"[LoRa Порты]: {ports}")
-                    print(f"[Доступные получатели]: {self.lora.get_discovered_recipients()}")
+                    print(f"[lora порты]: {self.lora.scan_ports()}")
+                    print(f"[получатели]: {self.lora.get_discovered_recipients()}")
                 elif low.startswith("/sensor"):
                     parts = line.split()
                     s_key = parts[1].lower() if len(parts) > 1 else "all"
@@ -155,14 +149,20 @@ class RoverControlCLI:
                     self.send_pkt({"cmd": "GET_SENSOR", "sensor": mapping.get(s_key, s_key)})
                 elif low == "/test_drv":
                     self.send_pkt({"cmd": "TEST_DRV"})
+                elif low == "/cam":
+                    self.send_pkt({"cmd": "GET_SENSOR", "sensor": "camera"})
+                elif low.startswith("/calib"):
+                    parts = line.split()
+                    act_map = {"cap": "capture", "calc": "compute", "reset": "reset"}
+                    act = act_map.get(parts[1].lower(), "capture") if len(parts) > 1 else "capture"
+                    self.send_pkt({"cmd": "CALIB_STEP", "action": act})
                 elif low.startswith("/goto "):
                     parts = line.split()
                     if len(parts) == 3:
                         self.send_pkt({"cmd": "GOTO", "x": float(parts[1]), "y": float(parts[2])})
                 elif low.startswith("/msg "):
-                    msg_txt = line.split(maxsplit=1)[1]
                     via_w = self._use_wifi()
-                    chunks = self.files.slice_text(msg_txt, via_wifi=via_w)
+                    chunks = self.files.slice_text(line.split(maxsplit=1)[1], via_wifi=via_w)
                     if via_w:
                         for c in chunks:
                             self.wifi.send_json({"cmd": "CHUNK", "data": c})
@@ -179,11 +179,11 @@ class RoverControlCLI:
                         else:
                             self.lora.send_chunks(chunks)
                     else:
-                        print("[Ошибка] Файл не найден.")
+                        print("[ошибка] файл не найден")
                 elif low == "/ssh_start":
                     SSHManager.start_rover_service(print, lambda: self.wifi.connect_once())
                 else:
-                    print("Неизвестная команда. Введите /help")
+                    print("неизвестная команда")
             except (KeyboardInterrupt, EOFError):
                 break
 

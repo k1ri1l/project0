@@ -1,3 +1,4 @@
+# поиск usb-модемов meshtastic, сбор списка узлов и отправка пакетов по lora
 import time
 import glob
 import sys
@@ -14,18 +15,18 @@ except ImportError:
 
 
 class RadioManager:
-    # Известные USB Vendor ID радиомодемов (Espressif ESP32-S3, Silicon Labs CP210x, QinHeng CH340/CH9102, RakWireless/Nordic)
     LORA_VIDS = {0x303A, 0x10C4, 0x1A86, 0x239A, 0x1915}
 
     def __init__(self, on_receive_callback=None, on_log=None):
-        self.radios = {}          # port_path -> SerialInterface
-        self.known_peers = {}     # node_id -> {"name": str, "snr": float, "last_seen": float, "via_port": str}
+        self.radios = {}
+        self.known_peers = {}
         self.on_receive_callback = on_receive_callback
         self.on_log = on_log or (lambda msg: print(msg))
         self._subscribed = False
         self._lock = threading.Lock()
         self._running = False
 
+    # фоновый цикл автоматического подключения модема при горячем подключении по usb
     def start_auto_rescan(self):
         if self._running:
             return
@@ -33,16 +34,16 @@ class RadioManager:
         threading.Thread(target=self._hotplug_loop, daemon=True).start()
 
     def _hotplug_loop(self):
-        # Автоматический подхват модема Meshtastic, если его воткнули по USB уже после запуска скрипта!
         while self._running:
             if not self.radios:
                 self.scan_ports(silent_if_empty=True)
             time.sleep(3.0)
 
+    # сканирует последовательные порты и подключает модемы meshtastic, исключая stm32 (vid 0x0483)
     def scan_ports(self, silent_if_empty: bool = False) -> list[str]:
         if not MESHTASTIC_AVAILABLE:
             if not silent_if_empty:
-                self.on_log("[LoRa] Библиотека meshtastic не установлена.")
+                self.on_log("[lora] библиотека meshtastic не установлена")
             return []
 
         with self._lock:
@@ -51,7 +52,6 @@ class RadioManager:
                 for p in list_ports.comports():
                     desc = (p.description or "").upper()
                     mfg = (p.manufacturer or "").upper()
-                    # Пропускаем ТОЛЬКО реальный чип STM32 (VID=0x0483), а НЕ имя порта /dev/ttyACM0!
                     if p.vid == 0x0483 or "STM32" in desc or "STMICROELECTRONICS" in mfg:
                         continue
                     if p.vid in self.LORA_VIDS or "USB" in p.device or "ACM" in p.device or "COM" in p.device:
@@ -69,8 +69,7 @@ class RadioManager:
                     iface = meshtastic.serial_interface.SerialInterface(devPath=dev)
                     if iface and getattr(iface, "myInfo", None):
                         self.radios[dev] = iface
-                        my_id = self.get_my_id(iface)
-                        self.on_log(f"[LoRa] Подключен модем Meshtastic на {dev} (Мой ID: {my_id})")
+                        self.on_log(f"[lora] подключен модем на {dev} (id: {self.get_my_id(iface)})")
                         self._harvest_nodes_from_iface(dev, iface)
                     else:
                         iface.close()
@@ -83,6 +82,7 @@ class RadioManager:
 
             return list(self.radios.keys())
 
+    # извлекает список узлов из внутренней таблицы модема
     def _harvest_nodes_from_iface(self, dev: str, iface):
         try:
             my_id = self.get_my_id(iface)
@@ -91,10 +91,9 @@ class RadioManager:
                     continue
                 user = info.get("user", {})
                 short_name = user.get("shortName") or user.get("longName") or node_id
-                snr = info.get("snr", 0.0)
                 self.known_peers[node_id] = {
                     "name": f"{short_name} ({node_id})",
-                    "snr": snr,
+                    "snr": info.get("snr", 0.0),
                     "last_seen": time.time(),
                     "via_port": dev,
                 }
@@ -108,10 +107,11 @@ class RadioManager:
         except Exception:
             return "unknown"
 
+    # возвращает список обнаруженных получателей в сети mesh
     def get_discovered_recipients(self) -> list[str]:
         for dev, iface in list(self.radios.items()):
             self._harvest_nodes_from_iface(dev, iface)
-        result = ["^all (Всем в эфире)"]
+        result = ["^all (всем в эфире)"]
         for nid, meta in self.known_peers.items():
             result.append(f"{nid} | {meta['name']}")
         return result
@@ -128,25 +128,20 @@ class RadioManager:
                     "last_seen": time.time(),
                     "via_port": existing.get("via_port", "LoRa"),
                 }
-            decoded = packet.get("decoded", {})
-            text = decoded.get("text", "")
+            text = packet.get("decoded", {}).get("text", "")
             if text and self.on_receive_callback:
                 self.on_receive_callback(text, sender, snr)
         except Exception as e:
-            self.on_log(f"[LoRa RX Ошибка]: {e}")
+            self.on_log(f"[lora rx ошибка]: {e}")
 
+    # отправляет текстовый пакет в радиоэфир
     def send_raw_text(self, text: str, target: str = "^all", preferred_port: str = None) -> bool:
         if not self.radios:
             self.scan_ports(silent_if_empty=True)
 
-        iface = None
-        if preferred_port and preferred_port in self.radios:
-            iface = self.radios[preferred_port]
-        else:
-            iface = next(iter(self.radios.values()), None)
-
+        iface = self.radios.get(preferred_port) if preferred_port in self.radios else next(iter(self.radios.values()), None)
         if not iface:
-            self.on_log("[LoRa] Нет подключенного радио-модема!")
+            self.on_log("[lora] модем не подключен")
             return False
 
         clean_target = target.split("|")[0].strip() if "|" in target else target.strip()
@@ -157,14 +152,14 @@ class RadioManager:
                 iface.sendText(text, destinationId=clean_target)
             return True
         except Exception as e:
-            self.on_log(f"[LoRa TX Ошибка]: {e}")
+            self.on_log(f"[lora tx ошибка]: {e}")
             return False
 
+    # последовательно отправляет список чанков с заданной паузой
     def send_chunks(self, chunks: list[str], target: str = "^all", preferred_port: str = None) -> bool:
         delay = getattr(config, "CHUNK_DELAY", 0.6)
         for i, ch in enumerate(chunks, 1):
-            ok = self.send_raw_text(ch, target=target, preferred_port=preferred_port)
-            if not ok:
+            if not self.send_raw_text(ch, target=target, preferred_port=preferred_port):
                 return False
             if len(chunks) > 1 and i < len(chunks):
                 time.sleep(delay)

@@ -2,3 +2,5 @@ pyserial
 zstandard
 meshtastic
 pypubsub
+opencv-python-headless
+numpy

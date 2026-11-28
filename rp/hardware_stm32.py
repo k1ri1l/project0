@@ -1,3 +1,4 @@
+# бинарный обмен с stm32 по usb, защита от столкновения (<50 см) и запись кэша в json
 import os
 import time
 import json
@@ -25,7 +26,7 @@ def fast_crc8(data: bytes) -> int:
 
 class STM32Worker:
     TELEM_FMT = "<B7h3HB4i4H4HBB"
-    TELEM_SIZE = struct.calcsize(TELEM_FMT)  # 56 байт ровно по схеме KiCad
+    TELEM_SIZE = struct.calcsize(TELEM_FMT)
 
     def __init__(self, json_cache_path="telemetry_cache.json", on_obstacle_stop=None):
         self.json_cache_path = json_cache_path
@@ -42,9 +43,9 @@ class STM32Worker:
         self.auto_stopped = False
         self.is_moving = False
         self.active_port = None
-
         self._last_json_dump_time = 0.0
 
+    # запускает фоновый поток опроса stm32
     def start(self):
         if self.running:
             return
@@ -54,12 +55,11 @@ class STM32Worker:
     def stop(self):
         self.running = False
 
+    # находит порт stm32 строго по usb vid 0x0483
     def _ensure_port(self) -> bool:
         if self._ser and self._ser.is_open:
             return True
 
-        # Ищем СТРОГО по аппаратному USB Vendor ID STMicroelectronics (0x0483),
-        # чтобы никогда не перепутать STM32 с радиомодулем Meshtastic на /dev/ttyACM0!
         candidates = []
         try:
             for p in list_ports.comports():
@@ -70,10 +70,6 @@ class STM32Worker:
         except Exception:
             pass
 
-        cfg_port = getattr(config, "STM32_PORT", None)
-        if cfg_port and os.path.exists(cfg_port) and cfg_port not in candidates:
-            candidates.insert(0, cfg_port)
-
         if not candidates:
             return False
 
@@ -82,28 +78,16 @@ class STM32Worker:
             try:
                 ser = serial.Serial(dev, baud, timeout=0.6, write_timeout=0.5)
                 ser.reset_input_buffer()
-
-                # Дополнительная проверка рукопожатием (ждем заголовок 0xAA и CRC-8)
-                body = struct.pack("<BBhh", 0xBB, 4, 0, 0)
-                pkt = body + struct.pack("<B", fast_crc8(body))
-                ser.write(pkt)
-                raw = ser.read(self.TELEM_SIZE)
-                if len(raw) == self.TELEM_SIZE and raw[0] == 0xAA and fast_crc8(raw[:-1]) == raw[-1]:
-                    self._ser = ser
-                    self.active_port = dev
-                    print(f"[STM32] Подключено и подтверждено на {dev} (VID=0x0483, {baud} бод)")
-                    return True
-                else:
-                    # Если чип 0x0483, но еще грузится — все равно запоминаем
-                    self._ser = ser
-                    self.active_port = dev
-                    print(f"[STM32] Подключено по VID=0x0483 на {dev} ({baud} бод)")
-                    return True
+                self._ser = ser
+                self.active_port = dev
+                print(f"[stm32] подключено на {dev} ({baud} бод)")
+                return True
             except Exception:
                 self._ser = None
                 self.active_port = None
         return False
 
+    # отправляет 7-байтную команду на stm32 и читает 56-байтный пакет телеметрии
     def _raw_exchange(self, cmd_type: int = 4, left_speed: int = 0, right_speed: int = 0) -> tuple | None:
         with self._io_lock:
             if not self._ensure_port():
@@ -130,6 +114,7 @@ class STM32Worker:
                 self.active_port = None
                 return None
 
+    # отправляет команду управления моторами с блокировкой движения вперед при препятствии <50 см
     def send_motor_command(self, cmd_type: int, left_speed: int = 0, right_speed: int = 0):
         stop_thresh = getattr(config, "STOP_DISTANCE_MM", 500)
         if cmd_type == 1 and left_speed > 0 and right_speed > 0 and self.front_distance_mm < stop_thresh:
@@ -146,6 +131,7 @@ class STM32Worker:
         if u:
             self._update_memory_from_tuple(u)
 
+    # непрерывно опрашивает stm32 в памяти, тормозит при дистанции <50 см и сохраняет json раз в 5 сек
     def _continuous_binary_poll_loop(self):
         stop_thresh = getattr(config, "STOP_DISTANCE_MM", 500)
         save_interval = getattr(config, "JSON_SAVE_INTERVAL_S", 5.0)
@@ -159,7 +145,7 @@ class STM32Worker:
                     self._raw_exchange(cmd_type=2, left_speed=0, right_speed=0)
                     self.is_moving = False
                     self.auto_stopped = True
-                    print(f"[ЗАЩИТА <50см] Препятствие {self.front_distance_mm} мм! Экстренный СТОП.")
+                    print(f"[защита <50см] препятствие {self.front_distance_mm} мм, стоп")
                     if self.on_obstacle_stop:
                         self.on_obstacle_stop(self.front_distance_mm)
 
@@ -169,7 +155,6 @@ class STM32Worker:
                     self._last_json_dump_time = now
                 time.sleep(0.05)
             else:
-                # Если STM32 сейчас не воткнута — проверяем раз в 1.5 секунды и не трогаем чужие порты
                 time.sleep(1.5)
 
     def _update_memory_from_tuple(self, u: tuple):
@@ -179,7 +164,7 @@ class STM32Worker:
 
     def _build_dict_from_tuple(self, u: tuple | None) -> dict:
         if u is None:
-            return {"error": "STM32 не подключена или нет ответа"}
+            return {"error": "stm32 не подключена"}
 
         drv_flags = u[24]
         labels = ["M1_X (PA0/PA4)", "M2_Y (PA1/PA5)", "M3_Z (PA2/PA6)", "M4_A (PA3/PA7)"]
@@ -236,6 +221,7 @@ class STM32Worker:
         except Exception:
             pass
 
+    # возвращает данные запрошенного датчика или весь кэш телеметрии
     def get_sensor_payload(self, sensor_key: str = "all") -> dict:
         with self._state_lock:
             cached = dict(self.latest_parsed) if self.latest_parsed else self._build_dict_from_tuple(self.latest_raw_tuple)
@@ -244,5 +230,5 @@ class STM32Worker:
             return cached
         return {
             "timestamp": cached.get("timestamp"),
-            sensor_key: cached.get(sensor_key, "Неизвестный датчик"),
+            sensor_key: cached.get(sensor_key, "неизвестный датчик"),
         }

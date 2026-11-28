@@ -1,3 +1,4 @@
+# tcp-сервер на raspberry pi и широковещательная рассылка ip по udp
 import socket
 import threading
 import json
@@ -21,18 +22,19 @@ class WiFiServer:
         threading.Thread(target=self._tcp_accept_loop, daemon=True).start()
         threading.Thread(target=self._udp_discovery_responder, daemon=True).start()
 
+    # принимает входящие tcp-подключения от клиента
     def _tcp_accept_loop(self):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind(("0.0.0.0", self.port))
-        srv.listen(2)
-        print(f"[Wi-Fi Сервер RPi] Слушает TCP порт {self.port} (Локальный IP: {WiFiSystemManager.get_local_ip()})")
+        srv.listen(4)
+        print(f"[wi-fi сервер] порт {self.port} (ip: {WiFiSystemManager.get_local_ip()})")
 
         while self.running:
             try:
                 conn, addr = srv.accept()
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                print(f"[Wi-Fi] Подключен клиент ПК: {addr[0]}")
+                print(f"[wi-fi] подключен клиент: {addr[0]}")
                 self.client_conn = conn
                 threading.Thread(target=self._client_rx_loop, args=(conn, addr[0]), daemon=True).start()
             except Exception:
@@ -52,8 +54,9 @@ class WiFiServer:
                 pass
         if self.client_conn == conn:
             self.client_conn = None
-        print(f"[Wi-Fi] Клиент {ip} отключился.")
+        print(f"[wi-fi] клиент {ip} отключился")
 
+    # отправляет json-пакет подключенному клиенту
     def send_to_pc(self, pkt: dict) -> bool:
         conn = self.client_conn
         if not conn:
@@ -66,8 +69,8 @@ class WiFiServer:
             self.client_conn = None
             return False
 
+    # рассылает ip raspberry pi по udp в локальной сети
     def _udp_discovery_responder(self):
-        # Слушает широковещательные запросы от ПК и периодически рассылает свой IP
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -79,7 +82,11 @@ class WiFiServer:
 
         while self.running:
             my_ip = WiFiSystemManager.get_local_ip()
-            beacon = json.dumps({"magic": "ROVER_HERE", "rover_ip": my_ip, "port": self.port}).encode("utf-8")
+            beacon = json.dumps({
+                "magic": "ROVER_HERE",
+                "rover_ip": my_ip,
+                "port": self.port,
+            }).encode("utf-8")
             try:
                 sock.sendto(beacon, ("255.255.255.255", self.disc_port))
             except Exception:
